@@ -80,6 +80,24 @@ spec:
     ports:
     - protocol: TCP
       port: 8086
+  # Plan #23 B9: the Ask listener (MCP_ASK_DELEGATION_PORT, 8087) is reachable
+  # from the INTERNAL aiqg-dashboard-be pods only (not aiqg-dashboard-be-public:
+  # connections, and so consent, are internal-only today). The Ask credential
+  # is refused on 8082 and 8086, so this rule is what keeps every other pod
+  # from reading a tenant's systems. matchExpressions for the same commonLabels
+  # reason as the rule above.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: aiqg
+      podSelector:
+        matchExpressions:
+        - key: app
+          operator: In
+          values: ["aiqg-dashboard-be"]
+    ports:
+    - protocol: TCP
+      port: 8087
   egress:
   # Allow DNS resolution
   - ports:

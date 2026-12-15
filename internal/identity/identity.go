@@ -50,6 +50,10 @@ const (
 	// org, tenant and acting user aiqg-dashboard-be verified. Never produced
 	// by the resolver from a TAS-Auth token.
 	ResultDelegated = "delegated"
+	// ResultAskDelegated — an Ask read (Plan #23 B9): aiqg-dashboard-be's Ask
+	// credential, naming the tenant, the asking user and the connection, each
+	// verified with aiqg-dashboard-be (membership, consent, read allowlist).
+	ResultAskDelegated = "ask_delegated"
 )
 
 // Identity is the resolved caller of one proxy request.

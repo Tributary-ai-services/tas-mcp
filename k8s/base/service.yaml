@@ -72,3 +72,24 @@ spec:
     protocol: TCP
   selector:
     app: tas-mcp
+---
+# Plan #23 B9: Ask reads only (aiqg-dashboard-be), tools/call only. Admitted by
+# the NetworkPolicy from aiqg-dashboard-be pods only. The listener starts only
+# with MCP_ASK_DELEGATION_ENABLED; until then the port refuses connections.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tas-mcp-ask
+  namespace: tas-mcp
+  labels:
+    app: tas-mcp
+    service: ask
+spec:
+  type: ClusterIP
+  ports:
+  - name: ask
+    port: 8087
+    targetPort: ask
+    protocol: TCP
+  selector:
+    app: tas-mcp

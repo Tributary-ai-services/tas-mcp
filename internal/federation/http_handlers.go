@@ -29,6 +29,9 @@ type HTTPHandlers struct {
 	// delegation is the delegate credential (AIQG-88). Nil = off: the
 	// delegate headers mean nothing, as before.
 	delegation *Delegation
+
+	// askDelegation is the Ask read credential (Plan #23 B9). Nil = off.
+	askDelegation *AskDelegation
 }
 
 // SetDelegation installs the delegate credential. Nil turns it off.
@@ -356,13 +359,15 @@ func (h *HTTPHandlers) handleUnregisterServer(w http.ResponseWriter, r *http.Req
 
 // handleInvokeServer invokes a method on a specific server
 func (h *HTTPHandlers) handleInvokeServer(w http.ResponseWriter, r *http.Request) {
-	h.serveInvoke(w, r, h.invokeIdentity)
+	h.serveInvoke(w, r, func(w http.ResponseWriter, r *http.Request, _ *MCPRequest) (context.Context, bool) {
+		return h.invokeIdentity(w, r)
+	})
 }
 
 // serveInvoke decodes one invoke, resolves its caller with identify, and
 // runs it. identify writes its own refusal and returns ok=false.
 func (h *HTTPHandlers) serveInvoke(w http.ResponseWriter, r *http.Request,
-	identify func(http.ResponseWriter, *http.Request) (context.Context, bool)) {
+	identify func(http.ResponseWriter, *http.Request, *MCPRequest) (context.Context, bool)) {
 	vars := mux.Vars(r)
 	serverID := vars["id"]
 
@@ -373,13 +378,18 @@ func (h *HTTPHandlers) serveInvoke(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	ctx, ok := identify(w, r)
+	ctx, ok := identify(w, r, &request)
 	if !ok {
 		return
 	}
 	if id := identity.FromContext(ctx); id != nil && id.Result == identity.ResultDelegated && !DelegableMethod(request.Method) {
 		delegationOutcomes.WithLabelValues("wrong_method").Inc()
 		http.Error(w, "the delegate credential may only run tools/list and tools/call", http.StatusForbidden)
+		return
+	}
+	if id := identity.FromContext(ctx); id != nil && id.Result == identity.ResultAskDelegated && request.Method != methodToolsCall {
+		askOutcomes.WithLabelValues("wrong_method").Inc()
+		http.Error(w, "the Ask credential may only run tools/call", http.StatusForbidden)
 		return
 	}
 	// Set request ID if not provided, and say so: the tool-call event must
@@ -412,7 +422,9 @@ func (h *HTTPHandlers) DelegatedHandler() http.Handler {
 	}
 	r := mux.NewRouter()
 	r.HandleFunc("/api/v1/federation/servers/{id}/invoke", func(w http.ResponseWriter, req *http.Request) {
-		h.serveInvoke(w, req, h.delegatedIdentity)
+		h.serveInvoke(w, req, func(w http.ResponseWriter, r *http.Request, _ *MCPRequest) (context.Context, bool) {
+			return h.delegatedIdentity(w, r)
+		})
 	}).Methods(http.MethodPost)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !HasDelegateHeader(req) {

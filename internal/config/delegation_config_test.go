@@ -22,3 +22,19 @@ func TestDelegationConfig_FromEnv(t *testing.T) {
 		t.Fatalf("got %+v", c)
 	}
 }
+
+func TestAskDelegationConfig(t *testing.T) {
+	t.Setenv("MCP_ASK_DELEGATION_ENABLED", "false")
+	t.Setenv("MCP_ASK_DELEGATE_TOKEN", "x")
+	if c := Load(); c.AskDelegation != nil {
+		t.Fatalf("ask delegation should be off, got %+v", c.AskDelegation)
+	}
+	t.Setenv("MCP_ASK_DELEGATION_ENABLED", "true")
+	t.Setenv("MCP_DELEGATION_VERIFY_TOKEN", "vtok")
+	t.Setenv("AIQG_DASHBOARD_URL", "http://aiqg:8095")
+	c := Load().AskDelegation
+	if c == nil || !c.Enabled || c.Token != "x" || c.VerifyToken != "vtok" || c.DashboardURL != "http://aiqg:8095" ||
+		c.Port != DefaultAskDelegationPort {
+		t.Fatalf("got %+v", c)
+	}
+}
