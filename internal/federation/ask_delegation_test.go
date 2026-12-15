@@ -17,6 +17,9 @@ import (
 	"github.com/tributary-ai-services/tas-mcp/internal/identity"
 )
 
+// askReadTool is the read tool the Ask fixtures allow.
+const askReadTool = "query"
+
 const (
 	askToken      = "ask-0123456789abcdef0123456789abcdef-secret"
 	askTenantA    = "6f1d2e3f-0000-4000-8000-00000000000a" // the header uuid of tenantA
@@ -50,7 +53,7 @@ func (f *fakeAskVerifier) VerifyRead(_ context.Context, in *AskReadRequest) (*As
 	if in.ConnectionID != askConnA && in.ConnectionID != askConnStaleA || in.ServerID != srvPlat {
 		return nil, &DelegationRefusal{Code: "connection_not_found"}
 	}
-	if in.Tool != "query" {
+	if in.Tool != askReadTool {
 		return nil, &DelegationRefusal{Code: "tool_not_allowed"}
 	}
 	conn := in.ConnectionID
@@ -89,9 +92,10 @@ func newAskEnv(t *testing.T) *askEnv {
 	return &askEnv{connEnv: e, ver: ver, ask: h.AskHandler(), dlg: h.DelegatedHandler(), main: RefuseDelegateHeaders(true, r)}
 }
 
-func (e *askEnv) send(t *testing.T, to http.Handler, srv, body string, hdr map[string]string) *httptest.ResponseRecorder {
+// send POSTs a tools/call for srvPlat, the one server the Ask fixtures use.
+func (e *askEnv) send(t *testing.T, to http.Handler, body string, hdr map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/servers/"+srv+"/invoke", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/servers/"+srvPlat+"/invoke", bytes.NewBufferString(body))
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -117,7 +121,7 @@ func (e *askEnv) setConns() {
 func TestAskRead_VerifiedReadInjectsOwnTenantConnection(t *testing.T) {
 	e := newAskEnv(t)
 	e.setConns()
-	rec := e.send(t, e.ask, srvPlat, callBody("query", map[string]interface{}{"sql": "select 1"}), askHeaders(askTenantA, userA, askConnA))
+	rec := e.send(t, e.ask, callBody(askReadTool, map[string]interface{}{"sql": "select 1"}), askHeaders(askTenantA, userA, askConnA))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d %s", rec.Code, rec.Body)
 	}
@@ -132,11 +136,11 @@ func TestAskRead_VerifiedReadInjectsOwnTenantConnection(t *testing.T) {
 		t.Fatalf("verify calls = %d", len(e.ver.calls))
 	}
 	c := e.ver.calls[0]
-	if c.ServerID != srvPlat || c.Tool != "query" || c.ConnectionID != askConnA || !strings.Contains(string(c.Arguments), "select 1") {
+	if c.ServerID != srvPlat || c.Tool != askReadTool || c.ConnectionID != askConnA || !strings.Contains(string(c.Arguments), "select 1") {
 		t.Fatalf("verify was asked %+v", c)
 	}
 	// Every call is verified again: nothing is cached.
-	e.send(t, e.ask, srvPlat, callBody("query", nil), askHeaders(askTenantA, userA, askConnA))
+	e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA))
 	if len(e.ver.calls) != 2 {
 		t.Fatalf("verify calls = %d, want 2 (no cache)", len(e.ver.calls))
 	}
@@ -155,46 +159,46 @@ func TestAskRead_RefusalsReachNothing(t *testing.T) {
 		body string
 		want int
 	}{
-		{"user of A names tenant B", askHeaders(askTenantB, userA, askConnB), callBody("query", nil), http.StatusForbidden},
-		{"user of A names B's connection", askHeaders(askTenantA, userA, askConnB), callBody("query", nil), http.StatusForbidden},
-		{"not a member", askHeaders(askTenantA, userNotMember, askConnA), callBody("query", nil), http.StatusForbidden},
+		{"user of A names tenant B", askHeaders(askTenantB, userA, askConnB), callBody(askReadTool, nil), http.StatusForbidden},
+		{"user of A names B's connection", askHeaders(askTenantA, userA, askConnB), callBody(askReadTool, nil), http.StatusForbidden},
+		{"not a member", askHeaders(askTenantA, userNotMember, askConnA), callBody(askReadTool, nil), http.StatusForbidden},
 		{"tool not on the allowlist", askHeaders(askTenantA, userA, askConnA), callBody("drop_table", nil), http.StatusForbidden},
 		{"tools/list", askHeaders(askTenantA, userA, askConnA), listBody, http.StatusForbidden},
 		{"aether-be's credential", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			h[DelegateTokenHeader] = delegateToken
 			return h
-		}(), callBody("query", nil), http.StatusForbidden},
+		}(), callBody(askReadTool, nil), http.StatusForbidden},
 		{"wrong credential", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			h[DelegateTokenHeader] = askToken + "x"
 			return h
-		}(), callBody("query", nil), http.StatusForbidden},
+		}(), callBody(askReadTool, nil), http.StatusForbidden},
 		{"no connection header", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			delete(h, ExpectedConnectionHeader)
 			return h
-		}(), callBody("query", nil), http.StatusBadRequest},
-		{"tenant not a uuid", askHeaders(tenantA, userA, askConnA), callBody("query", nil), http.StatusBadRequest},
+		}(), callBody(askReadTool, nil), http.StatusBadRequest},
+		{"tenant not a uuid", askHeaders(tenantA, userA, askConnA), callBody(askReadTool, nil), http.StatusBadRequest},
 		{"an org header", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			h[OnBehalfOfOrgHeader] = orgA
 			return h
-		}(), callBody("query", nil), http.StatusBadRequest},
+		}(), callBody(askReadTool, nil), http.StatusBadRequest},
 		{"TAS-Auth too", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			h["TAS-Auth"] = tokenA
 			return h
-		}(), callBody("query", nil), http.StatusBadRequest},
+		}(), callBody(askReadTool, nil), http.StatusBadRequest},
 		{"admin token too", func() map[string]string {
 			h := askHeaders(askTenantA, userA, askConnA)
 			h[AdminTokenHeader] = adminToken
 			return h
-		}(), callBody("query", nil), http.StatusBadRequest},
-		{"no credential", map[string]string{OnBehalfOfTenantHeader: askTenantA}, callBody("query", nil), http.StatusForbidden},
+		}(), callBody(askReadTool, nil), http.StatusBadRequest},
+		{"no credential", map[string]string{OnBehalfOfTenantHeader: askTenantA}, callBody(askReadTool, nil), http.StatusForbidden},
 	}
 	for _, c := range cases {
-		if rec := e.send(t, e.ask, srvPlat, c.body, c.hdr); rec.Code != c.want {
+		if rec := e.send(t, e.ask, c.body, c.hdr); rec.Code != c.want {
 			t.Errorf("%s: %d %s, want %d", c.name, rec.Code, rec.Body, c.want)
 		}
 	}
@@ -216,7 +220,7 @@ func TestAskRead_VerifyOutageIs503(t *testing.T) {
 	e := newAskEnv(t)
 	e.setConns()
 	e.ver.down = true
-	if rec := e.send(t, e.ask, srvPlat, callBody("query", nil), askHeaders(askTenantA, userA, askConnA)); rec.Code != http.StatusServiceUnavailable {
+	if rec := e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA)); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rec.Code)
 	}
 	if e.up.count() != 0 {
@@ -229,7 +233,7 @@ func TestAskRead_VerifyOutageIs503(t *testing.T) {
 func TestAskRead_ReplacedConnectionIs409(t *testing.T) {
 	e := newAskEnv(t)
 	e.setConns()
-	rec := e.send(t, e.ask, srvPlat, callBody("query", nil), askHeaders(askTenantA, userA, askConnStaleA))
+	rec := e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnStaleA))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status %d %s, want 409", rec.Code, rec.Body)
 	}
@@ -243,12 +247,12 @@ func TestAskRead_ReplacedConnectionIs409(t *testing.T) {
 func TestAskRead_OnlyOnItsOwnListener(t *testing.T) {
 	e := newAskEnv(t)
 	e.setConns()
-	if rec := e.send(t, e.main, srvPlat, callBody("query", nil), askHeaders(askTenantA, userA, askConnA)); rec.Code != http.StatusForbidden {
+	if rec := e.send(t, e.main, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA)); rec.Code != http.StatusForbidden {
 		t.Fatalf("main listener = %d", rec.Code)
 	}
 	h := askHeaders(askTenantA, userA, askConnA)
 	h[OnBehalfOfOrgHeader] = orgA
-	if rec := e.send(t, e.dlg, srvPlat, callBody("query", nil), h); rec.Code != http.StatusForbidden {
+	if rec := e.send(t, e.dlg, callBody(askReadTool, nil), h); rec.Code != http.StatusForbidden {
 		t.Fatalf("delegated listener = %d", rec.Code)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/servers", http.NoBody)
@@ -321,12 +325,12 @@ func TestDashboardAskVerifier_Wire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := AskReadRequest{TenantID: askTenantA, UserSub: userA, ServerID: srvPlat, ConnectionID: askConnA, Tool: "query",
+	in := AskReadRequest{TenantID: askTenantA, UserSub: userA, ServerID: srvPlat, ConnectionID: askConnA, Tool: askReadTool,
 		Arguments: json.RawMessage(`{"sql":"select 1"}`)}
 
 	answer = `{"tenant_id":"` + strings.ToUpper(askTenantA) + `","user_sub":"` + userA + `","connection_id":"` + askConnA + `"}`
 	g, err := v.VerifyRead(context.Background(), &in)
-	if err != nil || g.TenantID != askTenantA || auth != "vt" || got.Tool != "query" || string(got.Arguments) != `{"sql":"select 1"}` {
+	if err != nil || g.TenantID != askTenantA || auth != "vt" || got.Tool != askReadTool || string(got.Arguments) != `{"sql":"select 1"}` {
 		t.Fatalf("grant %+v err %v auth %q sent %+v", g, err, auth, got)
 	}
 	// An answer about another connection is not an answer.
