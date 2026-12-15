@@ -266,6 +266,37 @@ func TestAskRead_OtherCredentialGenerationIs409(t *testing.T) {
 	}
 }
 
+// One resolve per call: a rotation that lands between the expected-version
+// check and building the injection (a cache expiry or flush) cannot inject
+// the new, unconsented credential. The call runs on the generation that was
+// checked, and resolves once.
+func TestAskRead_ResolvesOnceSoARotationCannotSlipIn(t *testing.T) {
+	e := newAskEnv(t)
+	e.setConns()
+	e.res.afterResolve = func(f *fakeResolver) {
+		rotated := headerConn(askConnA, "rotated-secret")
+		rotated.Version = "2"
+		f.conns[connKey(tenantA, srvPlat)] = rotated
+		f.afterResolve = nil
+	}
+	before := e.res.calls
+	rec := e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body)
+	}
+	if got := e.up.lastSeen(t).Auth; got != "Bearer "+secretA {
+		t.Fatalf("injected %q, want the checked generation's credential", got)
+	}
+	if n := e.res.calls - before; n != 1 {
+		t.Fatalf("resolved %d times, want 1", n)
+	}
+	// The next call sees the rotation, and the grant (version 1) is refused.
+	rec = e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("after rotation: status %d, want 409", rec.Code)
+	}
+}
+
 // The Ask credential is refused on the main listener and on aether-be's
 // delegated listener; the Ask listener serves invoke only.
 func TestAskRead_OnlyOnItsOwnListener(t *testing.T) {
