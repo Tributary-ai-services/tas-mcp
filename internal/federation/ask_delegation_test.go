@@ -20,6 +20,9 @@ import (
 // askReadTool is the read tool the Ask fixtures allow.
 const askReadTool = "query"
 
+// askVerifyToken plays MCP_DELEGATION_VERIFY_TOKEN.
+const askVerifyToken = "verify-0123456789abcdef0123456789abcdef"
+
 const (
 	askToken      = "ask-0123456789abcdef0123456789abcdef-secret"
 	askTenantA    = "6f1d2e3f-0000-4000-8000-00000000000a" // the header uuid of tenantA
@@ -38,6 +41,8 @@ type fakeAskVerifier struct {
 	down  bool
 	// grantConn, when set, is the connection the grant names instead.
 	grantConn string
+	// grantVersion is the credential generation the grant names ("1" if empty).
+	grantVersion string
 }
 
 func (f *fakeAskVerifier) VerifyRead(_ context.Context, in *AskReadRequest) (*AskReadGrant, error) {
@@ -60,7 +65,11 @@ func (f *fakeAskVerifier) VerifyRead(_ context.Context, in *AskReadRequest) (*As
 	if f.grantConn != "" {
 		conn = f.grantConn
 	}
-	return &AskReadGrant{TenantID: tenantA, UserSub: in.UserSub, ConnectionID: conn}, nil
+	ver := f.grantVersion
+	if ver == "" {
+		ver = "1"
+	}
+	return &AskReadGrant{TenantID: tenantA, UserSub: in.UserSub, ConnectionID: conn, ConnectionVersion: ver}, nil
 }
 
 type askEnv struct {
@@ -75,7 +84,7 @@ func newAskEnv(t *testing.T) *askEnv {
 	t.Helper()
 	e := newConnEnv(t)
 	ver := &fakeAskVerifier{}
-	ad, err := NewAskDelegation(askToken, adminToken, delegateToken, ver)
+	ad, err := NewAskDelegation(askToken, adminToken, delegateToken, askVerifyToken, ver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +251,21 @@ func TestAskRead_ReplacedConnectionIs409(t *testing.T) {
 	}
 }
 
+// A rotation between verify and resolve: the grant names generation 2, the
+// proxy would inject generation 1 (its cache), so nothing is injected (409).
+func TestAskRead_OtherCredentialGenerationIs409(t *testing.T) {
+	e := newAskEnv(t)
+	e.setConns()
+	e.ver.grantVersion = "2"
+	rec := e.send(t, e.ask, callBody(askReadTool, nil), askHeaders(askTenantA, userA, askConnA))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d %s, want 409", rec.Code, rec.Body)
+	}
+	if e.up.count() != 0 {
+		t.Fatal("reached upstream")
+	}
+}
+
 // The Ask credential is refused on the main listener and on aether-be's
 // delegated listener; the Ask listener serves invoke only.
 func TestAskRead_OnlyOnItsOwnListener(t *testing.T) {
@@ -291,16 +315,17 @@ func TestNewAskDelegation_Rules(t *testing.T) {
 		"gateway shape":   gatewayTokenShape + strings.Repeat("x", 40),
 		"admin token":     adminToken + strings.Repeat("y", 40),
 		"aether-be token": delegateToken,
+		"verify token":    askVerifyToken,
 	} {
 		admin := adminToken
 		if name == "admin token" {
 			admin = tok
 		}
-		if _, err := NewAskDelegation(tok, admin, delegateToken, v); err == nil {
+		if _, err := NewAskDelegation(tok, admin, delegateToken, askVerifyToken, v); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := NewAskDelegation(askToken, adminToken, delegateToken, nil); err == nil {
+	if _, err := NewAskDelegation(askToken, adminToken, delegateToken, askVerifyToken, nil); err == nil {
 		t.Error("no verifier: accepted")
 	}
 }
@@ -328,7 +353,12 @@ func TestDashboardAskVerifier_Wire(t *testing.T) {
 	in := AskReadRequest{TenantID: askTenantA, UserSub: userA, ServerID: srvPlat, ConnectionID: askConnA, Tool: askReadTool,
 		Arguments: json.RawMessage(`{"sql":"select 1"}`)}
 
-	answer = `{"tenant_id":"` + strings.ToUpper(askTenantA) + `","user_sub":"` + userA + `","connection_id":"` + askConnA + `"}`
+	// A grant without the credential generation is not an answer.
+	answer = `{"tenant_id":"` + askTenantA + `","user_sub":"` + userA + `","connection_id":"` + askConnA + `"}`
+	if _, err := v.VerifyRead(context.Background(), &in); err == nil {
+		t.Fatal("grant without connection_version accepted")
+	}
+	answer = `{"tenant_id":"` + strings.ToUpper(askTenantA) + `","user_sub":"` + userA + `","connection_id":"` + askConnA + `","connection_version":"3"}`
 	g, err := v.VerifyRead(context.Background(), &in)
 	if err != nil || g.TenantID != askTenantA || auth != "vt" || got.Tool != askReadTool || string(got.Arguments) != `{"sql":"select 1"}` {
 		t.Fatalf("grant %+v err %v auth %q sent %+v", g, err, auth, got)

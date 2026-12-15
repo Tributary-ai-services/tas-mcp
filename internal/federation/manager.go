@@ -191,7 +191,8 @@ func (m *Manager) checkExpectedConnection(ctx context.Context, ci *ConnectionInj
 		ConnectionInjections.WithLabelValues("failed").Inc()
 		return ErrConnectionUnavailable
 	}
-	if conn == nil || conn.ID != id.ExpectedConnectionID {
+	if conn == nil || conn.ID != id.ExpectedConnectionID ||
+		(id.ExpectedConnectionVersion != "" && conn.Version != id.ExpectedConnectionVersion) {
 		ConnectionInjections.WithLabelValues("mismatch").Inc()
 		m.logger.Warn("federation: stored connection is not the one the record is bound to; call refused",
 			zap.String("server_id", serverID), zap.String("caller_tenant_id", tenant))

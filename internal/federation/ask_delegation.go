@@ -79,7 +79,13 @@ type AskReadGrant struct {
 	TenantID     string `json:"tenant_id"`
 	UserSub      string `json:"user_sub"`
 	ConnectionID string `json:"connection_id"`
-	Suspended    bool   `json:"suspended"`
+	// ConnectionVersion is the credential generation the dashboard checked
+	// (secret_version). The proxy refuses (409) when the credential it would
+	// inject is another generation: a rotation between verify and resolve
+	// (the resolver caches for up to 60 s) must not read with credentials
+	// nobody consented to.
+	ConnectionVersion string `json:"connection_version"`
+	Suspended         bool   `json:"suspended"`
 }
 
 // AskVerifier answers whether one read may run.
@@ -96,7 +102,7 @@ type AskDelegation struct {
 
 // NewAskDelegation validates the configuration: the token rules of
 // NewDelegation, and it must differ from aether-be's delegate token.
-func NewAskDelegation(token, adminToken, otherDelegateToken string, v AskVerifier) (*AskDelegation, error) {
+func NewAskDelegation(token, adminToken, otherDelegateToken, verifyToken string, v AskVerifier) (*AskDelegation, error) {
 	switch {
 	case v == nil:
 		return nil, errors.New("ask delegation: no verifier (AIQG_DASHBOARD_URL and MCP_DELEGATION_VERIFY_TOKEN)")
@@ -108,6 +114,8 @@ func NewAskDelegation(token, adminToken, otherDelegateToken string, v AskVerifie
 		return nil, errors.New("ask delegation: MCP_ASK_DELEGATE_TOKEN must differ from MCP_ADMIN_TOKEN")
 	case otherDelegateToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(otherDelegateToken)) == 1:
 		return nil, errors.New("ask delegation: MCP_ASK_DELEGATE_TOKEN must differ from MCP_DELEGATE_TOKEN")
+	case verifyToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(verifyToken)) == 1:
+		return nil, errors.New("ask delegation: MCP_ASK_DELEGATE_TOKEN must differ from MCP_DELEGATION_VERIFY_TOKEN")
 	}
 	return &AskDelegation{tokenSum: sha256.Sum256([]byte(token)), Name: AskDelegateName, Verifier: v}, nil
 }
@@ -184,7 +192,7 @@ func (v *DashboardAskVerifier) VerifyRead(ctx context.Context, in *AskReadReques
 	case http.StatusOK:
 		var g AskReadGrant
 		if err := json.Unmarshal(raw, &g); err != nil || !strings.EqualFold(g.TenantID, in.TenantID) ||
-			g.UserSub != in.UserSub || g.ConnectionID != in.ConnectionID {
+			g.UserSub != in.UserSub || g.ConnectionID != in.ConnectionID || g.ConnectionVersion == "" {
 			return nil, fmt.Errorf("%w: malformed ask verify answer", ErrDelegationUnavailable)
 		}
 		g.TenantID = strings.ToLower(g.TenantID)
@@ -295,9 +303,11 @@ func (h *HTTPHandlers) askIdentity(w http.ResponseWriter, r *http.Request, call 
 		UserID:               g.UserSub,
 		DelegatedBy:          d.Name,
 		ExpectedConnectionID: g.ConnectionID,
-		SourceApp:            d.Name,
-		ToolCallID:           clipHeader(r.Header.Get("TAS-Tool-Call-Id")),
-		AgentID:              clipHeader(r.Header.Get("TAS-Agent-Id")),
+		// The generation verify checked; see AskReadGrant.ConnectionVersion.
+		ExpectedConnectionVersion: g.ConnectionVersion,
+		SourceApp:                 d.Name,
+		ToolCallID:                clipHeader(r.Header.Get("TAS-Tool-Call-Id")),
+		AgentID:                   clipHeader(r.Header.Get("TAS-Agent-Id")),
 	}), true
 }
 

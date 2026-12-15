@@ -259,7 +259,7 @@ func buildAskDelegation(cfg *config.Config, zapLogger *zap.Logger) *federation.A
 	if cfg.Delegation != nil {
 		other = cfg.Delegation.Token
 	}
-	d, err := federation.NewAskDelegation(c.Token, cfg.TenantServers.AdminToken, other, v)
+	d, err := federation.NewAskDelegation(c.Token, cfg.TenantServers.AdminToken, other, c.VerifyToken, v)
 	if err != nil {
 		zapLogger.Warn("ask delegation: credential rejected; Ask reads stay off", zap.Error(err))
 		return nil
