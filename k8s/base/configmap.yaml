@@ -77,4 +77,4 @@ data:
   # tas-mcp-ask-delegate-token (deployment.yaml); verify uses
   # MCP_DELEGATION_VERIFY_TOKEN. Off until that Secret exists and the image
   # carries the listener.
-  MCP_ASK_DELEGATION_ENABLED: "false"
+  MCP_ASK_DELEGATION_ENABLED: "true"

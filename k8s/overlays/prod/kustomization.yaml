@@ -42,6 +42,9 @@ images:
   # 1.8.0 (#52 delegate credential, MCP_DELEGATION_ENABLED unset = off; #53
   # MCP-19 DSN egress by host:port, MCP_DSN_EGRESS_ALLOW in base). Built from
   # 85b18b9 with Gatekeeper 8439cfe, Hyperscan linked.
+  # 1.9.0 (Plan #23 B9, #56): the Ask read credential on its own :8087
+  # listener, verified per call; MCP_ASK_DELEGATION_ENABLED on (base).
+  # Built from 3cb90b5 with Gatekeeper 8439cfe.
   - name: registry-api.tas.scharber.com/tas-mcp
-    newTag: 1.8.0
-    digest: sha256:f299a6626d4f653c8d87ccbfe9fce384d607b3f194e47dcd59c71e6dc546ba70
+    newTag: 1.9.0
+    digest: sha256:b7788affeede40074db1bdb4f70a8f3f46766917f4937be62f6f1334363e83e7
