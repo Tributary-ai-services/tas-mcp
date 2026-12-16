@@ -128,10 +128,22 @@ func (m *Manager) injectConnection(ctx context.Context, serverID string, req *MC
 		ConnectionInjections.WithLabelValues("none").Inc()
 		return ctx, out, nil, nil
 	}
-	if err := m.checkExpectedConnection(ctx, ci, id, tenant, serverID); err != nil {
+	// Resolve once: the expected-connection check and the injection see the
+	// same connection, so a cache expiry or flush between them cannot swap in
+	// a credential the check never saw.
+	conn, rerr := ci.Resolver.Resolve(ctx, tenant, serverID)
+	if rerr != nil {
+		ConnectionInjections.WithLabelValues("failed").Inc()
+		m.logger.Warn("federation: connection resolve failed; call refused",
+			zap.String("server_id", serverID),
+			zap.String("caller_tenant_id", tenant),
+			zap.Error(rerr))
+		return ctx, req, nil, ErrConnectionUnavailable
+	}
+	if err := m.checkExpectedConnection(id, conn, tenant, serverID); err != nil {
 		return ctx, req, nil, err
 	}
-	inj, err := ci.prepare(ctx, tenant, serverID, out)
+	inj, err := ci.prepareResolved(ctx, tenant, serverID, conn, out)
 	if err != nil {
 		ConnectionInjections.WithLabelValues("failed").Inc()
 		// err never carries a connection's secret: prepare builds its own
@@ -179,19 +191,14 @@ var ErrConnectionMismatch = errors.New("connection mismatch: the tenant's stored
 
 // checkExpectedConnection refuses a call whose identity names an expected
 // connection that is not the tenant's current one for the server. It runs
-// before prepare, so a mismatch injects nothing and reaches no server. It
-// resolves through the same cache prepare uses.
-func (m *Manager) checkExpectedConnection(ctx context.Context, ci *ConnectionInjector, id *identity.Identity,
-	tenant, serverID string) error {
+// before the injection is built, on the very connection that will be
+// injected.
+func (m *Manager) checkExpectedConnection(id *identity.Identity, conn *Connection, tenant, serverID string) error {
 	if id == nil || id.ExpectedConnectionID == "" {
 		return nil
 	}
-	conn, err := ci.Resolver.Resolve(ctx, tenant, serverID)
-	if err != nil {
-		ConnectionInjections.WithLabelValues("failed").Inc()
-		return ErrConnectionUnavailable
-	}
-	if conn == nil || conn.ID != id.ExpectedConnectionID {
+	if conn == nil || conn.ID != id.ExpectedConnectionID ||
+		(id.ExpectedConnectionVersion != "" && conn.Version != id.ExpectedConnectionVersion) {
 		ConnectionInjections.WithLabelValues("mismatch").Inc()
 		m.logger.Warn("federation: stored connection is not the one the record is bound to; call refused",
 			zap.String("server_id", serverID), zap.String("caller_tenant_id", tenant))

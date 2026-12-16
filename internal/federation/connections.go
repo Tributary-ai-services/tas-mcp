@@ -488,6 +488,15 @@ func (ci *ConnectionInjector) prepare(ctx context.Context, tenantID, serverID st
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConnectionUnavailable, err)
 	}
+	return ci.prepareResolved(ctx, tenantID, serverID, conn, req)
+}
+
+// prepareResolved builds the injection for a connection already resolved.
+// The manager resolves once and passes the same connection to the expected-
+// connection check and here, so a cache expiry between the two cannot
+// inject a credential the check never saw (B9 review).
+func (ci *ConnectionInjector) prepareResolved(ctx context.Context, tenantID, serverID string, conn *Connection,
+	req *MCPRequest) (*injection, error) {
 	if conn == nil {
 		return nil, nil
 	}

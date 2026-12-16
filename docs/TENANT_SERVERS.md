@@ -256,3 +256,39 @@ The listener split exists so the network enforces who may hold the credential. P
 `com.tas.aiqg.tool_call.v1` gains `delegated_by`, which is null for calls that are not delegated. On a delegated call, `tenant_id` is the verified tenant and `user_id` is the verified Keycloak sub (not a self-asserted baggage value), and `owner_sub` and `token_id` are null. The field is additive. The aggregator reads an explicit schema, so it ignores `delegated_by` until Timescale `009` gains a column for it.
 
 Metric: `tas_mcp_delegation_decisions_total{outcome}`, where `outcome` is one of `verified`, `bad_token`, `ambiguous`, `bad_headers`, `refused`, `unavailable`, `wrong_method` or `wrong_route`.
+
+## The Ask read credential (Plan #23 B9)
+
+aiqg-dashboard-be's Ask can read evidence from a customer's own systems through the proxy, and shows it as a "Your system" card. It does so with a **second delegate credential**, separate from aether-be's, that is narrower in every way.
+
+The feature is off by default. With `MCP_ASK_DELEGATION_ENABLED` unset or `false`, nothing listens on the Ask port and the credential means nothing.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_ASK_DELEGATION_ENABLED` | off | Turns the Ask credential on. It also needs `IDENTITY_ENABLED`, `MCP_TENANT_SERVERS` and `MCP_CONNECTION_INJECTION`; without them it stays off and logs a Warn. |
+| `MCP_ASK_DELEGATE_TOKEN` | — | The credential, from Secret `tas-mcp-ask-delegate-token` (key `token`). At least 32 characters, not starting with `tas_qg_live_`, and different from `MCP_ADMIN_TOKEN`, `MCP_DELEGATE_TOKEN` and `MCP_DELEGATION_VERIFY_TOKEN`; otherwise it stays off. Never logged. |
+| `MCP_DELEGATION_VERIFY_TOKEN` | — | The same verify token aether-be's delegation uses, sent as `Internal-Auth` to `POST /internal/mcp/ask/verify`. |
+| `MCP_ASK_DELEGATION_PORT` | `8087` | The **Ask listener**, the only place an Ask read is served. Service `tas-mcp-ask` (`prod-tas-mcp-ask`); its NetworkPolicy rule admits only pods labelled `app=aiqg-dashboard-be` in namespace `aiqg` (the internal deployment, not the public one). |
+
+### An Ask read
+
+```
+POST http://prod-tas-mcp-ask.tas-mcp-prod.svc.cluster.local:8087/api/v1/federation/servers/{id}/invoke
+TAS-MCP-Delegate-Token:         <MCP_ASK_DELEGATE_TOKEN>
+TAS-MCP-On-Behalf-Of-Tenant:    <AIQG tenant uuid>          (required)
+TAS-MCP-On-Behalf-Of-User:      <asking user's Keycloak sub> (required)
+TAS-MCP-Expected-Connection-Id: <stored connection uuid>     (required)
+{"method": "tools/call", "params": {"name": "<tool>", "arguments": {...}}}
+```
+
+1. **Credential**, compared in constant time on hashes. Wrong value (aether-be's included): 403.
+2. **Shape**: 400 for `TAS-Auth`, an admin token or `TAS-MCP-On-Behalf-Of-Org` sent alongside (presence, even empty), any of the three names missing or repeated, a tenant or connection that is not a UUID, or a call without a tool name or with more than 16 KiB of arguments.
+3. **Method**: `tools/call` only. `tools/list` and everything else: 403.
+4. **Verify, every call, never cached.** The proxy sends `{tenant_id, user_sub, server_id, connection_id, tool, arguments}`. aiqg-dashboard-be answers 200 only when the user is an org-level member of the tenant, the connection is that tenant's live connection for that server with **"Ask may read this"** switched on, and the tool and its arguments pass the read-only allowlist. A refusal (403/404) is a **403** here; an outage, a 5xx, or an answer that does not echo the tenant, user and connection, or names no `connection_version`, is a **503**. Nothing is resolved or injected and no server is contacted in either case.
+5. **Attribution.** `identity.Result=ask_delegated`, `DelegatedBy=aiqg-ask`, `UserID` the verified sub, and the expected connection is the granted one. From there every tenant rule applies: visibility, `allowed_tools`, the **409** when the tenant's stored connection is no longer the consented one **or is another credential generation than the one verify checked** (`connection_version`; a rotation inside the resolver's 60 s cache), injection, SEC-38, the suspended refusal, and the boundary scan.
+
+The credential is refused (403) on the main listener and on aether-be's delegated listener. Metric: `tas_mcp_ask_read_decisions_total{outcome}`.
+
+**Who may read is broader than who may consent.** Only an org owner or admin can switch "Ask may read this" on (an operator cannot). Once it is on, any viewer whose Ask covers the whole organization **and** who is an org-level member of it may cause reads: org owners and admins, org-level members who manage a team (their Home is the whole organization), and a platform operator or realm admin who is also an org-level member. An operator or realm admin who is not an org-level member is refused at verify (`not_a_member`). A plain member scoped to their teams is never offered the tools.
+
+**The database login is the real control.** The allowlist in aiqg-dashboard-be refuses every SQL function it does not list, but no text check can be complete. Before consent is accepted, and again before reads when its last check is older than 10 minutes, aiqg-dashboard-be runs a fixed probe query through this listener and refuses unless the login reports `default_transaction_read_only = on`, a `statement_timeout` above zero and at most the per-read limit, is not a superuser or replication role, and is not a member of `pg_signal_backend`, `pg_read_server_files`, `pg_write_server_files` or `pg_execute_server_program`. verify grants the probe on a not-yet-consented connection only to an org owner or admin, and only for that exact query.

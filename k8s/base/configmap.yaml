@@ -68,3 +68,13 @@ data:
   # 60 s. Tokens: Secrets tas-mcp-delegate-token and
   # aiqg-mcp-delegation-verify-token (deployment.yaml).
   MCP_DELEGATION_ENABLED: "true"
+  # Plan #23 B9: aiqg-dashboard-be's Ask read credential, tools/call only, on
+  # its own listener (MCP_ASK_DELEGATION_PORT, default 8087; Service
+  # tas-mcp-ask, NetworkPolicy admits app=aiqg-dashboard-be in aiqg only).
+  # Every call is checked with aiqg-dashboard-be POST /internal/mcp/ask/verify
+  # (org membership, the connection's "Ask may read this" consent, the read
+  # allowlist and the arguments), never cached. Token: Secret
+  # tas-mcp-ask-delegate-token (deployment.yaml); verify uses
+  # MCP_DELEGATION_VERIFY_TOKEN. Off until that Secret exists and the image
+  # carries the listener.
+  MCP_ASK_DELEGATION_ENABLED: "false"

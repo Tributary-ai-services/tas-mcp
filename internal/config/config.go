@@ -75,6 +75,10 @@ type Config struct {
 	// service credential, accepted only on tool invoke, that names the org and
 	// user it acts for. Nil = off (MCP_DELEGATION_ENABLED unset).
 	Delegation *DelegationConfig `json:"delegation,omitempty"`
+	// AskDelegation turns on aiqg-dashboard-be's Ask read credential (Plan
+	// #23 B9): tools/call only, verified per call (membership, consent, read
+	// allowlist). Nil = off (MCP_ASK_DELEGATION_ENABLED unset).
+	AskDelegation *AskDelegationConfig `json:"ask_delegation,omitempty"`
 	// ConnectionRequiredServers is MCP_CONNECTION_REQUIRED_SERVERS: servers
 	// that never serve a call on their own login. It is read whether or not
 	// injection is on, so turning injection off fails closed for them.
@@ -129,6 +133,25 @@ type DelegationConfig struct {
 	// pods only.
 	Port int `json:"port,omitempty"`
 }
+
+// AskDelegationConfig configures the Ask read credential (Plan #23 B9).
+type AskDelegationConfig struct {
+	Enabled bool `json:"enabled"`
+	// Token is MCP_ASK_DELEGATE_TOKEN, sent by aiqg-dashboard-be in
+	// TAS-MCP-Delegate-Token on the Ask listener. Never logged or serialized.
+	Token string `json:"-"`
+	// DashboardURL is AIQG_DASHBOARD_URL (/internal/mcp/ask/verify).
+	DashboardURL string `json:"dashboard_url,omitempty"`
+	// VerifyToken is MCP_DELEGATION_VERIFY_TOKEN: the same Internal-Auth the
+	// aether-be delegation verify uses. Never logged.
+	VerifyToken string `json:"-"`
+	// Port is MCP_ASK_DELEGATION_PORT (default 8087). Its NetworkPolicy
+	// admits aiqg-dashboard-be pods only.
+	Port int `json:"port,omitempty"`
+}
+
+// DefaultAskDelegationPort is the Ask listener's port.
+const DefaultAskDelegationPort = 8087
 
 // DefaultDelegationPort is the delegated listener's port.
 const DefaultDelegationPort = 8086
@@ -496,6 +519,16 @@ func Load() *Config {
 			VerifyToken:  getEnv("MCP_DELEGATION_VERIFY_TOKEN", ""),
 			CacheTTL:     getEnvAsDuration("MCP_DELEGATION_CACHE_TTL", DefaultDelegationCacheTTL),
 			Port:         getEnvAsInt("MCP_DELEGATION_PORT", DefaultDelegationPort),
+		}
+	}
+
+	if getEnvAsBool("MCP_ASK_DELEGATION_ENABLED", false) {
+		config.AskDelegation = &AskDelegationConfig{
+			Enabled:      true,
+			Token:        getEnv("MCP_ASK_DELEGATE_TOKEN", ""),
+			DashboardURL: getEnv("AIQG_DASHBOARD_URL", ""),
+			VerifyToken:  getEnv("MCP_DELEGATION_VERIFY_TOKEN", ""),
+			Port:         getEnvAsInt("MCP_ASK_DELEGATION_PORT", DefaultAskDelegationPort),
 		}
 	}
 

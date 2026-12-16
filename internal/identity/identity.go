@@ -50,6 +50,10 @@ const (
 	// org, tenant and acting user aiqg-dashboard-be verified. Never produced
 	// by the resolver from a TAS-Auth token.
 	ResultDelegated = "delegated"
+	// ResultAskDelegated — an Ask read (Plan #23 B9): aiqg-dashboard-be's Ask
+	// credential, naming the tenant, the asking user and the connection, each
+	// verified with aiqg-dashboard-be (membership, consent, read allowlist).
+	ResultAskDelegated = "ask_delegated"
 )
 
 // Identity is the resolved caller of one proxy request.
@@ -85,6 +89,10 @@ type Identity struct {
 	// it is bound to (TAS-MCP-Expected-Connection-Id). When set, the proxy
 	// refuses (409) unless that is exactly the connection it would inject.
 	ExpectedConnectionID string
+	// ExpectedConnectionVersion, when set (Ask reads, Plan #23 B9), is the
+	// credential generation the call was verified against; the proxy refuses
+	// (409) to inject any other generation of that connection.
+	ExpectedConnectionVersion string
 
 	// SourceApp is the TAS-Source-App header when present (≤128 chars), else
 	// the token's source_app — the gateway's precedence.

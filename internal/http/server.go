@@ -32,6 +32,7 @@ type Server struct {
 	federationManager federation.TASManager
 	identityResolver  *identity.Resolver
 	delegation        *federation.Delegation
+	askDelegation     *federation.AskDelegation
 	version           string
 	startTime         time.Time
 }
@@ -75,6 +76,12 @@ func (s *Server) SetIdentityResolver(r *identity.Resolver) {
 // Must be called before Handler.
 func (s *Server) SetDelegation(d *federation.Delegation) {
 	s.delegation = d
+}
+
+// SetAskDelegation enables the Ask read credential (Plan #23 B9). Nil
+// disables it. Must be called before Handler.
+func (s *Server) SetAskDelegation(d *federation.AskDelegation) {
+	s.askDelegation = d
 }
 
 // EventRequest represents the HTTP request structure for MCP events
@@ -137,7 +144,20 @@ func (s *Server) Handler() http.Handler {
 
 	// AIQG-88: the delegate credential is refused on this listener entirely;
 	// delegated calls are served by DelegatedHandler on their own port.
-	return federation.RefuseDelegateHeader(s.delegation, r)
+	// B9: and so is the Ask credential (same header, its own listener).
+	return federation.RefuseDelegateHeaders(s.delegation != nil || s.askDelegation != nil, r)
+}
+
+// AskHandler is the Ask listener's handler (Plan #23 B9), or nil when the Ask
+// credential is off or there is no federation manager.
+func (s *Server) AskHandler() http.Handler {
+	if s.askDelegation == nil || s.federationManager == nil {
+		return nil
+	}
+	h := federation.NewHTTPHandlers(s.federationManager, s.log)
+	h.SetIdentityResolver(s.identityResolver)
+	h.SetAskDelegation(s.askDelegation)
+	return h.AskHandler()
 }
 
 // DelegatedHandler is the delegated listener's handler (AIQG-88), or nil when

@@ -235,6 +235,40 @@ func buildDelegation(cfg *config.Config, zapLogger *zap.Logger) *federation.Dele
 	return d
 }
 
+// buildAskDelegation turns on aiqg-dashboard-be's Ask read credential (Plan
+// #23 B9) when MCP_ASK_DELEGATION_ENABLED is set. It needs caller identity,
+// the tenant registry and connection injection (an Ask read always runs on
+// the tenant's stored connection), the token and the verify endpoint;
+// without any of them it stays off and says why. The token is never logged.
+func buildAskDelegation(cfg *config.Config, zapLogger *zap.Logger) *federation.AskDelegation {
+	c := cfg.AskDelegation
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	if cfg.Identity == nil || !cfg.Identity.Enabled || cfg.TenantServers == nil || !cfg.TenantServers.Enabled ||
+		cfg.ConnectionInjection == nil || !cfg.ConnectionInjection.Enabled {
+		zapLogger.Warn("ask delegation: needs IDENTITY_ENABLED, MCP_TENANT_SERVERS and MCP_CONNECTION_INJECTION; Ask reads stay off")
+		return nil
+	}
+	v, err := federation.NewDashboardAskVerifier(c.DashboardURL, c.VerifyToken)
+	if err != nil {
+		zapLogger.Warn("ask delegation: verifier not configured; Ask reads stay off", zap.Error(err))
+		return nil
+	}
+	other := ""
+	if cfg.Delegation != nil {
+		other = cfg.Delegation.Token
+	}
+	d, err := federation.NewAskDelegation(c.Token, cfg.TenantServers.AdminToken, other, c.VerifyToken, v)
+	if err != nil {
+		zapLogger.Warn("ask delegation: credential rejected; Ask reads stay off", zap.Error(err))
+		return nil
+	}
+	zapLogger.Info("ask delegation: enabled (tools/call only, verified per call, on its own listener)",
+		zap.Int("port", c.Port), zap.String("dashboard_url", c.DashboardURL))
+	return d
+}
+
 // buildFederationRegistry selects the registry backend from config. Default is
 // the in-process memory registry; FEDERATION_REGISTRY=redis uses a shared Redis
 // registry so multiple gateway replicas agree on the federated set. A redis
@@ -442,6 +476,7 @@ func setupHTTPServer(
 	httpSrv := httpserver.NewServerWithFederation(zapLogger, mcpServer, forwarder, federationManager)
 	httpSrv.SetIdentityResolver(buildIdentityResolver(cfg, zapLogger))
 	httpSrv.SetDelegation(buildDelegation(cfg, zapLogger))
+	httpSrv.SetAskDelegation(buildAskDelegation(cfg, zapLogger))
 	httpServerInstance := &http.Server{
 		Addr:         fmt.Sprintf(":%d", cfg.HTTPPort),
 		Handler:      httpSrv.Handler(),
@@ -470,6 +505,30 @@ func setupHTTPServer(
 			zapLogger.Info("Starting delegated-invoke listener", zap.Int("port", port))
 			if err := delegated.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				zapLogger.Fatal("delegated-invoke listener failed", zap.Error(err))
+			}
+		}()
+	}
+
+	// Plan #23 B9: the Ask listener, only when the Ask credential is on, so a
+	// NetworkPolicy can admit only aiqg-dashboard-be pods to it.
+	if ah := httpSrv.AskHandler(); ah != nil {
+		port := cfg.AskDelegation.Port
+		if port <= 0 || port == cfg.HTTPPort || (cfg.Delegation != nil && port == cfg.Delegation.Port) {
+			zapLogger.Fatal("ask delegation: MCP_ASK_DELEGATION_PORT must be set and differ from the HTTP and delegated ports",
+				zap.Int("port", port))
+		}
+		askSrv := &http.Server{
+			Addr:         fmt.Sprintf(":%d", port),
+			Handler:      ah,
+			ReadTimeout:  HTTPReadTimeout,
+			WriteTimeout: HTTPWriteTimeout,
+			IdleTimeout:  HTTPIdleTimeout,
+		}
+		extraServers = append(extraServers, askSrv)
+		go func() {
+			zapLogger.Info("Starting Ask-read listener", zap.Int("port", port))
+			if err := askSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				zapLogger.Fatal("Ask-read listener failed", zap.Error(err))
 			}
 		}()
 	}

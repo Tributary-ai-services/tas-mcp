@@ -47,6 +47,9 @@ type fakeResolver struct {
 	err        error
 	serversErr error
 	calls      int
+	// afterResolve, when set, runs (under the lock) after each Resolve: a
+	// test uses it to rotate a connection between two resolves.
+	afterResolve func(f *fakeResolver)
 }
 
 // Servers derives the cross-tenant view from the stored connections, as
@@ -90,6 +93,9 @@ func (f *fakeResolver) Resolve(_ context.Context, tenant, server string) (*Conne
 		return nil, f.err
 	}
 	c := f.conns[connKey(tenant, server)]
+	if f.afterResolve != nil {
+		f.afterResolve(f)
+	}
 	if c == nil {
 		return nil, nil
 	}
